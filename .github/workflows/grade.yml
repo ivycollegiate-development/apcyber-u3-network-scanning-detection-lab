@@ -1,0 +1,241 @@
+name: Grade Network Scanning & Detection Lab
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install scapy pyyaml --quiet
+
+      - name: Validate ids_rules.yaml exists
+        run: |
+          if [ ! -f ids_rules.yaml ]; then
+            echo "::error::ids_rules.yaml not found."
+            exit 1
+          fi
+          echo "✓ ids_rules.yaml exists"
+
+      - name: Validate ids_rules.yaml structure
+        run: |
+          python3 << 'EOF'
+          import yaml
+          import sys
+
+          with open("ids_rules.yaml", 'r') as f:
+              data = yaml.safe_load(f)
+
+          if "rules" not in data:
+              print("::error::Missing 'rules' section")
+              sys.exit(1)
+
+          if "test_cases" not in data:
+              print("::error::Missing 'test_cases' section (do not edit)")
+              sys.exit(1)
+
+          rules = data["rules"]
+          test_cases = data["test_cases"]
+
+          print(f"✓ Rules defined: {len(rules)}")
+          print(f"✓ Test cases: {len(test_cases)}")
+
+          # Check exactly 5 rules
+          if len(rules) != 5:
+              print(f"::error::Expected 5 rules, got {len(rules)}")
+              sys.exit(1)
+
+          # Check each rule has required fields
+          required_fields = ["sid", "msg", "proto", "classtype", "metadata"]
+          required_metadata = ["mitre", "stage", "pcap"]
+
+          for rule in rules:
+              for field in required_fields:
+                  if field not in rule:
+                      print(f"::error::Rule SID {rule.get('sid', '?')} missing required field: {field}")
+                      sys.exit(1)
+
+              for field in required_metadata:
+                  if field not in rule.get("metadata", {}):
+                      print(f"::error::Rule SID {rule.get('sid', '?')} missing metadata field: {field}")
+                      sys.exit(1)
+
+          # Check test cases = 20 (5 rules × 4 PCAPs)
+          if len(test_cases) != 20:
+              print(f"::error::Expected 20 test cases (5 rules × 4 PCAPs), got {len(test_cases)}")
+              sys.exit(1)
+
+          print("✓ Structure validation passed")
+          EOF
+
+      - name: Create synthetic PCAPs for testing
+        run: |
+          python3 << 'PYEOF'
+          from scapy.all import *
+          import os
+
+          # Create scan.pcap - SYN scan + Nikto/ZAP User-Agent
+          pkts = []
+          # SYN scan: 20 ports from 203.0.113.42 to 10.10.10.50
+          for port in [22, 23, 25, 53, 80, 110, 135, 139, 143, 443, 445, 993, 995, 1723, 3306, 3389, 5060, 5900, 8080, 8443]:
+              pkts.append(IP(src="203.0.113.42", dst="10.10.10.50")/TCP(sport=12345, dport=port, flags="S"))
+          # Nikto HTTP requests
+          pkts.append(IP(src="203.0.113.42", dst="10.10.10.50")/TCP(sport=12345, dport=80, flags="PA")/Raw(load=b"GET / HTTP/1.1\r\nHost: 10.10.10.50\r\nUser-Agent: Nikto/2.5.0\r\n\r\n"))
+          pkts.append(IP(src="203.0.113.42", dst="10.10.10.50")/TCP(sport=12345, dport=80, flags="PA")/Raw(load=b"GET /admin HTTP/1.1\r\nHost: 10.10.10.50\r\nUser-Agent: Nikto/2.5.0\r\n\r\n"))
+          pkts.append(IP(src="203.0.113.42", dst="10.10.10.50")/TCP(sport=12345, dport=80, flags="PA")/Raw(load=b"GET /config HTTP/1.1\r\nHost: 10.10.10.50\r\nUser-Agent: Mozilla/5.0 (compatible; ZAP/2.14.0)\r\n\r\n"))
+          wrpcap("scan.pcap", pkts)
+          print(f"Created scan.pcap: {len(pkts)} packets")
+
+          # Create exploit.pcap - CVE exploit with magic bytes
+          pkts = []
+          # Exploit POST with magic bytes \x00\x00\x00\x00
+          exploit_payload = b"\x00\x00\x00\x00" + b"ACED0005737200116A6176612E7574696C2E41727261794C697374"
+          pkts.append(IP(src="203.0.113.42", dst="10.10.10.50")/TCP(sport=12345, dport=8080, flags="PA")/Raw(load=b"POST /api/v1/config/import HTTP/1.1\r\nHost: 10.10.10.50\r\nContent-Length: " + str(len(exploit_payload)).encode() + b"\r\n\r\n" + exploit_payload))
+          pkts.append(IP(src="10.10.10.50", dst="203.0.113.42")/TCP(sport=8080, dport=12345, flags="PA")/Raw(load=b"HTTP/1.1 500 Internal Server Error\r\n\r\n"))
+          pkts.append(IP(src="203.0.113.42", dst="10.10.10.50")/TCP(sport=12345, dport=8080, flags="PA")/Raw(load=b"POST /api/v1/config/import HTTP/1.1\r\nHost: 10.10.10.50\r\nContent-Length: " + str(len(exploit_payload)).encode() + b"\r\n\r\n" + exploit_payload))
+          pkts.append(IP(src="10.10.10.50", dst="203.0.113.42")/TCP(sport=8080, dport=12345, flags="PA")/Raw(load=b"HTTP/1.1 200 OK\r\n\r\n"))
+          wrpcap("exploit.pcap", pkts)
+          print(f"Created exploit.pcap: {len(pkts)} packets")
+
+          # Create c2.pcap - HTTP beaconing + SMB lateral movement
+          pkts = []
+          # HTTP beaconing every 60s to /api/v1/telemetry
+          for i in range(30):
+              pkts.append(IP(src="10.10.20.100", dst="198.51.100.200")/TCP(sport=12345+i, dport=443, flags="PA")/Raw(load=f"GET /api/v1/telemetry?id=KS-NPP-ENG-100 HTTP/1.1\r\nHost: c2.attacker.com\r\n\r\n".encode()))
+          # SMB/PSExec lateral movement
+          pkts.append(IP(src="10.10.20.100", dst="10.10.10.50")/TCP(sport=12345, dport=445, flags="S"))
+          pkts.append(IP(src="10.10.10.50", dst="10.10.20.100")/TCP(sport=445, dport=12345, flags="SA"))
+          pkts.append(IP(src="10.10.20.100", dst="10.10.10.50")/TCP(sport=12345, dport=445, flags="PA")/Raw(load=b"SMB Negotiate"))
+          pkts.append(IP(src="10.10.20.100", dst="10.10.10.50")/TCP(sport=12345, dport=445, flags="PA")/Raw(load=b"SMB Session Setup NTLMSSP"))
+          pkts.append(IP(src="10.10.20.100", dst="10.10.10.50")/TCP(sport=12345, dport=445, flags="PA")/Raw(load=b"SMB Exec cmd.exe /c whoami"))
+          pkts.append(IP(src="10.10.20.100", dst="10.10.10.50")/TCP(sport=12345, dport=445, flags="PA")/Raw(load=b"SMB Tree Connect IPC$"))
+          wrpcap("c2.pcap", pkts)
+          print(f"Created c2.pcap: {len(pkts)} packets")
+
+          # Create exfil.pcap - DNS tunneling with high entropy subdomains
+          pkts = []
+          import random, string
+          for i in range(15):
+              # Generate high-entropy subdomain > 50 chars
+              subdomain = ''.join(random.choices(string.ascii_lowercase + string.digits, k=55))
+              domain = f"{subdomain}.attacker-c2.com"
+              pkts.append(IP(src="10.10.20.100", dst="8.8.8.8")/UDP(sport=12345, dport=53)/DNS(rd=1, qd=DNSQR(qname=domain, qtype="TXT")))
+          wrpcap("exfil.pcap", pkts)
+          print(f"Created exfil.pcap: {len(pkts)} packets")
+
+          print("All synthetic PCAPs created successfully")
+          PYEOF
+
+      - name: Run PCAP analyzer in test mode
+        run: |
+          python3 pcap_analyzer.py --test
+
+      - name: Verify detection_results.csv exists
+        run: |
+          if [ ! -f detection_results.csv ]; then
+            echo "::error::detection_results.csv not found. Run the analyzer first."
+            exit 1
+          fi
+          echo "✓ detection_results.csv exists"
+
+      - name: Validate all 20 test cases PASS
+        run: |
+          python3 << 'EOF'
+          import pandas as pd
+          import sys
+
+          df = pd.read_csv("detection_results.csv")
+
+          # Check we have 20 rows
+          if len(df) != 20:
+              print(f"::error::Expected 20 test cases, got {len(df)}")
+              sys.exit(1)
+
+          print(f"✓ 20 test cases present")
+
+          # Check all PASS
+          failed = df[df["result"] == "FAIL"]
+          if len(failed) > 0:
+              print(f"::error::{len(failed)} test cases FAILED:")
+              for _, row in failed.iterrows():
+                  print(f"  SID {row['rule_sid']} on {row['pcap']}: expected {row['expected']}, got {row['actual']}")
+              sys.exit(1)
+
+          print("✓ All 20 test cases PASS")
+
+          # Check per-rule: TP >= 1 on target PCAP, FP = 0 on non-target PCAPs
+          for sid in [1000001, 1000002, 1000003, 1000004, 1000005]:
+              rule_df = df[df["rule_sid"] == sid]
+              target_pcap = rule_df[rule_df["expected"] == "alert"]["pcap"].values[0]
+              
+              # Check TP on target
+              target_result = rule_df[rule_df["pcap"] == target_pcap]
+              if len(target_result) == 0 or target_result.iloc[0]["actual"] != "alert":
+                  print(f"::error::Rule SID {sid}: No true positive on target PCAP {target_pcap}")
+                  sys.exit(1)
+
+              # Check FP on non-target
+              non_target = rule_df[rule_df["pcap"] != target_pcap]
+              fp = non_target[non_target["actual"] == "alert"]
+              if len(fp) > 0:
+                  print(f"::error::Rule SID {sid}: False positives on non-target PCAPs: {fp['pcap'].tolist()}")
+                  sys.exit(1)
+
+          print("✓ All rules: TP≥1 on target, FP=0 on non-target")
+          EOF
+
+      - name: Verify DETECTION_JUSTIFICATION.md exists and word count
+        run: |
+          if [ ! -f DETECTION_JUSTIFICATION.md ]; then
+            echo "::error::DETECTION_JUSTIFICATION.md not found."
+            exit 1
+          fi
+          WORD_COUNT=$(wc -w < DETECTION_JUSTIFICATION.md)
+          if [ $WORD_COUNT -lt 300 ] || [ $WORD_COUNT -gt 500 ]; then
+            echo "::error::DETECTION_JUSTIFICATION.md must be 300-500 words (got $WORD_COUNT)"
+            exit 1
+          fi
+          echo "✓ DETECTION_JUSTIFICATION.md exists ($WORD_COUNT words)"
+
+      - name: Summary
+        run: |
+          echo "### Grading Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          python3 << 'EOF'
+          import pandas as pd
+          df = pd.read_csv("detection_results.csv")
+          print(f"- **Test cases:** 20/20 PASS") >> $GITHUB_STEP_SUMMARY
+          print(f"- **Rules defined:** 5") >> $GITHUB_STEP_SUMMARY
+          wc=$(wc -w < DETECTION_JUSTIFICATION.md)
+          print(f"- **Detection justification:** {wc} words") >> $GITHUB_STEP_SUMMARY
+          for sid in [1000001, 1000002, 1000003, 1000004, 1000005]:
+              rule_df = df[df["rule_sid"] == sid]
+              tp = sum(1 for _, r in rule_df.iterrows() if r["expected"] == "alert" and r["actual"] == "alert")
+              fp = sum(1 for _, r in rule_df.iterrows() if r["expected"] == "no_alert" and r["actual"] == "alert")
+              print(f"- **SID {sid}:** TP={tp}, FP={fp}") >> $GITHUB_STEP_SUMMARY
+          EOF
+          cat $GITHUB_STEP_SUMMARY
+
+      - name: Upload results artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: detection-results
+          path: detection_results.csv
+          retention-days: 30

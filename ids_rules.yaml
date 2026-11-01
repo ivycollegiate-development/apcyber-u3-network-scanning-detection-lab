@@ -1,0 +1,136 @@
+# IDS Rules — Taipower Kuosheng NPP Incident Detection
+# AP Cybersecurity U3 L20 — Network Scanning & Detection Lab
+# EDIT THIS FILE to define your 5 Suricata/Snort rules
+
+# Network Variables (Predefined — use these in your rules)
+# $EXTERNAL_NET = !10.0.0.0/8
+# $INTERNAL_NET = 10.10.0.0/16
+# $DMZ_NET = 10.10.10.0/24
+# $HISTORIAN_SERVER = 10.10.10.50
+# $ENGINEERING_WS = 10.10.20.100
+
+rules:
+  # === RULE 1: Reconnaissance — TCP SYN Port Scan ===
+  # Target: scan.pcap — 20+ SYN packets from single source in 10 seconds
+  - sid: 1000001
+    msg: "RECON TCP SYN Scan — Multiple ports from single source"
+    proto: tcp
+    src_ip: "$EXTERNAL_NET"
+    src_port: "any"
+    dst_ip: "$DMZ_NET"
+    dst_port: "any"
+    flags: "S"
+    threshold: "type both, track by_src, count 20, seconds 10"
+    classtype: "attempted-recon"
+    metadata:
+      mitre: "T1595.001"
+      stage: "reconnaissance"
+      pcap: "scan.pcap"
+
+  # === RULE 2: Reconnaissance — Vulnerability Scanner User-Agent ===
+  # Target: scan.pcap — Nikto 2.5.0 or OWASP ZAP 2.14.0 User-Agent
+  - sid: 1000002
+    msg: "RECON Vulnerability Scanner — Nikto/ZAP User-Agent detected"
+    proto: tcp
+    src_ip: "$EXTERNAL_NET"
+    src_port: "any"
+    dst_ip: "$DMZ_NET"
+    dst_port: "80,443,8080"
+    # Match Nikto or ZAP in User-Agent header
+    content: "Nikto"
+    http_header: "User-Agent"
+    classtype: "attempted-recon"
+    metadata:
+      mitre: "T1590"
+      stage: "reconnaissance"
+      pcap: "scan.pcap"
+
+  # === RULE 3: Exploitation — CVE-2024-XXXXX Historian RCE ===
+  # Target: exploit.pcap — Magic bytes \x00\x00\x00\x00 at start of POST body
+  - sid: 1000003
+    msg: "EXPLOIT Historian Server RCE — CVE-2024-XXXXX Serialized Java Object"
+    proto: tcp
+    src_ip: "$EXTERNAL_NET"
+    src_port: "any"
+    dst_ip: "$HISTORIAN_SERVER"
+    dst_port: 8080
+    # Java serialized object magic bytes: AC ED 00 05 (but lab uses 00 00 00 00)
+    content: "|00 00 00 00|"
+    offset: 0
+    depth: 4
+    classtype: "attempted-admin"
+    metadata:
+      mitre: "T1190"
+      stage: "exploitation"
+      pcap: "exploit.pcap"
+
+  # === RULE 4: Command & Control — HTTP Beaconing ===
+  # Target: c2.pcap — Regular HTTP GET to /api/v1/telemetry every ~60s
+  - sid: 1000004
+    msg: "C2 HTTP Beacon — Regular interval to /api/v1/telemetry"
+    proto: tcp
+    src_ip: "$INTERNAL_NET"
+    src_port: "any"
+    dst_ip: "$EXTERNAL_NET"
+    dst_port: "80,443"
+    content: "/api/v1/telemetry"
+    http_uri: true
+    threshold: "type both, track by_src, count 5, seconds 300"
+    classtype: "trojan-activity"
+    metadata:
+      mitre: "T1071.001"
+      stage: "command-and-control"
+      pcap: "c2.pcap"
+
+  # === RULE 5: Exfiltration — DNS Tunneling ===
+  # Target: exfil.pcap — High-entropy subdomains (>50 chars) in TXT queries
+  - sid: 1000005
+    msg: "EXFIL DNS Tunneling — High entropy subdomain in TXT query"
+    proto: udp
+    src_ip: "$INTERNAL_NET"
+    src_port: "any"
+    dst_ip: "$EXTERNAL_NET"
+    dst_port: 53
+    dns_query: true
+    # Simulator checks: subdomain length > 50 chars
+    # Real Suricata would use: lua_script: "dns_tunnel_detector.lua"
+    classtype: "data-exfiltration"
+    metadata:
+      mitre: "T1048.003"
+      stage: "exfiltration"
+      pcap: "exfil.pcap"
+
+
+# Test Cases — DO NOT EDIT THIS SECTION
+# The analyzer tests each rule against all 4 PCAPs
+# Expected: Each rule fires on its target PCAP (TP ≥ 1), 0 on others (FP = 0)
+test_cases:
+  # Rule 1 (SYN Scan) tests
+  - {rule_sid: 1000001, pcap: "scan.pcap", expected: "alert", desc: "R1 on scan.pcap (SYN scan)"}
+  - {rule_sid: 1000001, pcap: "exploit.pcap", expected: "no_alert", desc: "R1 on exploit.pcap (no scan)"}
+  - {rule_sid: 1000001, pcap: "c2.pcap", expected: "no_alert", desc: "R1 on c2.pcap (no scan)"}
+  - {rule_sid: 1000001, pcap: "exfil.pcap", expected: "no_alert", desc: "R1 on exfil.pcap (no scan)"}
+
+  # Rule 2 (Vuln Scanner UA) tests
+  - {rule_sid: 1000002, pcap: "scan.pcap", expected: "alert", desc: "R2 on scan.pcap (Nikto/ZAP UA)"}
+  - {rule_sid: 1000002, pcap: "exploit.pcap", expected: "no_alert", desc: "R2 on exploit.pcap (no HTTP UA)"}
+  - {rule_sid: 1000002, pcap: "c2.pcap", expected: "no_alert", desc: "R2 on c2.pcap (different URI)"}
+  - {rule_sid: 1000002, pcap: "exfil.pcap", expected: "no_alert", desc: "R2 on exfil.pcap (DNS not HTTP)"}
+
+  # Rule 3 (Exploit) tests
+  - {rule_sid: 1000003, pcap: "scan.pcap", expected: "no_alert", desc: "R3 on scan.pcap (no exploit payload)"}
+  - {rule_sid: 1000003, pcap: "exploit.pcap", expected: "alert", desc: "R3 on exploit.pcap (magic bytes)"}
+  - {rule_sid: 1000003, pcap: "c2.pcap", expected: "no_alert", desc: "R3 on c2.pcap (different port/host)"}
+  - {rule_sid: 1000003, pcap: "exfil.pcap", expected: "no_alert", desc: "R3 on exfil.pcap (DNS not TCP)"}
+
+  # Rule 4 (C2 Beacon) tests
+  - {rule_sid: 1000004, pcap: "scan.pcap", expected: "no_alert", desc: "R4 on scan.pcap (no beacon)"}
+  - {rule_sid: 1000004, pcap: "exploit.pcap", expected: "no_alert", desc: "R4 on exploit.pcap (no beacon)"}
+  - {rule_sid: 1000004, pcap: "c2.pcap", expected: "alert", desc: "R4 on c2.pcap (telemetry beacon)"}
+  - {rule_sid: 1000004, pcap: "exfil.pcap", expected: "no_alert", desc: "R4 on exfil.pcap (DNS not HTTP)"}
+
+  # Rule 5 (DNS Exfil) tests
+  - {rule_sid: 1000005, pcap: "scan.pcap", expected: "no_alert", desc: "R5 on scan.pcap (no DNS)"}
+  - {rule_sid: 1000005, pcap: "exploit.pcap", expected: "no_alert", desc: "R5 on exploit.pcap (no DNS)"}
+  - {rule_sid: 1000005, pcap: "c2.pcap", expected: "no_alert", desc: "R5 on c2.pcap (HTTP not DNS)"}
+  - {rule_sid: 1000005, pcap: "exfil.pcap", expected: "alert", desc: "R5 on exfil.pcap (DNS TXT high entropy)"}
