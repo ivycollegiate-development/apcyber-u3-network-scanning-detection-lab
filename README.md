@@ -17,6 +17,8 @@ You are a SOC analyst for **Taiwan Power Company (Taipower) — Nuclear Safety D
 
 **130 packets across 4 captures.** Read `INCIDENT_BRIEF.md` first — it is the context you are writing detections for.
 
+There is also `composite_arp_lesson.pcap` (980 packets) — a separate ARP capture used for the ARP-flood portion of this lesson, not by the five detection rules below.
+
 ## Getting the files onto your workspace
 
 1. On this repo's page, click the green **<> Code** button, choose **HTTPS**, and copy the URL.
