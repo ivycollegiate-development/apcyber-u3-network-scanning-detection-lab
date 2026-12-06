@@ -1,8 +1,15 @@
 # IDS Rules — Taipower Kuosheng NPP Incident Detection
-# AP Cybersecurity U3 L20 — Network Scanning & Detection Lab
-# EDIT THIS FILE to define your 5 Suricata/Snort rules
+# AP Cybersecurity U3 — Network Scanning & Detection Lab
+#
+# EDIT THIS FILE. Five rules, one per attack stage. Test with:
+#     python3 pcap_analyzer.py --test
+# Read the FAIL lines, work out which rule is wrong, fix it, run again.
+#
+# Every rule below has a placeholder `content: "REPLACE_ME"` so the file loads
+# and the analyzer can run against it unchanged. Delete the placeholders as you
+# write each rule — several rules do not need a content match at all.
 
-# Network Variables (Predefined — use these in your rules)
+# Network Variables (predefined — use these in your rules)
 # $EXTERNAL_NET = !10.0.0.0/8
 # $INTERNAL_NET = 10.10.0.0/16
 # $DMZ_NET = 10.10.10.0/24
@@ -10,8 +17,10 @@
 # $ENGINEERING_WS = 10.10.20.100
 
 rules:
-  # === RULE 1: Reconnaissance — TCP SYN Port Scan ===
-  # Target: scan.pcap — 20+ SYN packets from single source in 10 seconds
+  # === RULE 1: Reconnaissance — TCP SYN port sweep ===
+  # Target: scan.pcap. One external host touching many DMZ ports quickly.
+  # Decide: src_ip, dst_ip, which TCP flag identifies an opening probe, and the
+  # threshold that separates a sweep from an ordinary connection attempt.
   - sid: 1000001
     msg: "RECON TCP SYN Scan — Multiple ports from single source"
     proto: tcp
@@ -19,91 +28,98 @@ rules:
     src_port: "any"
     dst_ip: "$DMZ_NET"
     dst_port: "any"
-    flags: "S"
-    threshold: "type both, track by_src, count 20, seconds 10"
+    content: "REPLACE_ME"   # TODO: this rule needs no content match — delete this line
+    # TODO: flags
+    # TODO: threshold
     classtype: "attempted-recon"
     metadata:
       mitre: "T1595.001"
       stage: "reconnaissance"
       pcap: "scan.pcap"
 
-  # === RULE 2: Reconnaissance — Vulnerability Scanner User-Agent ===
-  # Target: scan.pcap — Nikto 2.5.0 or OWASP ZAP 2.14.0 User-Agent
+  # === RULE 2: Reconnaissance — Automated web vulnerability scanner ===
+  # Target: scan.pcap. The same external host switches from raw probes to HTTP.
+  # Decide: which request header identifies a scanner, and what string in it.
+  # Look at the HTTP requests in the capture before you choose.
   - sid: 1000002
-    msg: "RECON Vulnerability Scanner — Nikto/ZAP User-Agent detected"
+    msg: "RECON Vulnerability Scanner — Scanner User-Agent"
     proto: tcp
     src_ip: "$EXTERNAL_NET"
     src_port: "any"
     dst_ip: "$DMZ_NET"
-    dst_port: "80,443,8080"
-    # Match Nikto or ZAP in User-Agent header
-    content: "Nikto"
-    http_header: "User-Agent"
+    dst_port: "80,443"
+    content: "REPLACE_ME"   # TODO: the scanner signature
+    # TODO: http_header
     classtype: "attempted-recon"
     metadata:
       mitre: "T1590"
       stage: "reconnaissance"
       pcap: "scan.pcap"
 
-  # === RULE 3: Exploitation — CVE-2024-XXXXX Historian RCE ===
-  # Target: exploit.pcap — Magic bytes \x00\x00\x00\x00 at start of POST body
+  # === RULE 3: Exploitation — Historian web service ===
+  # Target: exploit.pcap. A POST to the historian's web port carries a body.
+  # Decide: the four bytes that open that body, and the offset they sit at.
+  # A hex content match is compared against the start of the HTTP body.
   - sid: 1000003
-    msg: "EXPLOIT Historian Server RCE — CVE-2024-XXXXX Serialized Java Object"
+    msg: "EXPLOIT Historian Server — Serialized Object Payload"
     proto: tcp
     src_ip: "$EXTERNAL_NET"
     src_port: "any"
     dst_ip: "$HISTORIAN_SERVER"
     dst_port: 8080
-    # Java serialized object magic bytes: AC ED 00 05 (but lab uses 00 00 00 00)
-    content: "|00 00 00 00|"
-    offset: 0
-    depth: 4
+    content: "REPLACE_ME"   # TODO: hex form, e.g. |aa bb cc dd|
+    # TODO: offset
+    # TODO: depth
     classtype: "attempted-admin"
     metadata:
       mitre: "T1190"
       stage: "exploitation"
       pcap: "exploit.pcap"
 
-  # === RULE 4: Command & Control — HTTP Beaconing ===
-  # Target: c2.pcap — Regular HTTP GET to /api/v1/telemetry every ~60s
+  # === RULE 4: Command and control — HTTP beacon ===
+  # Target: c2.pcap. Internal workstation, external destination, repeating URI.
+  # Decide: the direction that makes this outbound, the URI, and the count that
+  # separates beaconing from a user browsing.
   - sid: 1000004
-    msg: "C2 HTTP Beacon — Regular interval to /api/v1/telemetry"
+    msg: "C2 HTTP Beacon — Regular interval, specific URI pattern"
     proto: tcp
     src_ip: "$INTERNAL_NET"
     src_port: "any"
     dst_ip: "$EXTERNAL_NET"
     dst_port: "80,443"
-    content: "/api/v1/telemetry"
-    http_uri: true
-    threshold: "type both, track by_src, count 5, seconds 300"
+    content: "REPLACE_ME"   # TODO: the URI path being revisited
+    # TODO: http_uri
+    # TODO: threshold
     classtype: "trojan-activity"
     metadata:
       mitre: "T1071.001"
       stage: "command-and-control"
       pcap: "c2.pcap"
 
-  # === RULE 5: Exfiltration — DNS Tunneling ===
-  # Target: exfil.pcap — High-entropy subdomains (>50 chars) in TXT queries
+  # === RULE 5: Exfiltration — DNS tunnelling ===
+  # Target: exfil.pcap. Internal host, external resolver, encoded queries.
+  # Decide: the protocol, the destination port, and how you tell a tunnelling
+  # query apart from a normal one. (The engine matches on first-label length.)
   - sid: 1000005
-    msg: "EXFIL DNS Tunneling — High entropy subdomain in TXT query"
+    msg: "EXFIL DNS Tunneling — High entropy subdomains"
     proto: udp
     src_ip: "$INTERNAL_NET"
     src_port: "any"
     dst_ip: "$EXTERNAL_NET"
     dst_port: 53
-    dns_query: true
-    # Simulator checks: subdomain length > 50 chars
-    # Real Suricata would use: lua_script: "dns_tunnel_detector.lua"
+    content: "REPLACE_ME"   # TODO: this rule needs no content match — delete this line
+    # TODO: dns_query
     classtype: "data-exfiltration"
     metadata:
       mitre: "T1048.003"
       stage: "exfiltration"
       pcap: "exfil.pcap"
 
+# ---------------------------------------------------------------------------
+# TEST CASES — do not edit. This block is the specification the analyzer
+# scores your rules against: 5 rules x 4 captures = 20 cases.
+# ---------------------------------------------------------------------------
 
-# Test Cases — DO NOT EDIT THIS SECTION
-# The analyzer tests each rule against all 4 PCAPs
-# Expected: Each rule fires on its target PCAP (TP ≥ 1), 0 on others (FP = 0)
 test_cases:
   # Rule 1 (SYN Scan) tests
   - {rule_sid: 1000001, pcap: "scan.pcap", expected: "alert", desc: "R1 on scan.pcap (SYN scan)"}

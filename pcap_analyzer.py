@@ -11,11 +11,13 @@ import yaml
 import sys
 import csv
 import argparse
+import ipaddress
 from datetime import datetime
 from collections import defaultdict
 
 try:
-    from scapy.all import rdpcap, TCP, UDP, IP, Raw, DNS, DNSQR, HTTPRequest
+    from scapy.all import rdpcap, TCP, UDP, IP, Raw, DNS, DNSQR
+    from scapy.layers.http import HTTP, HTTPRequest
 except ImportError:
     print("[!] Scapy not installed. Run: pip install scapy")
     sys.exit(1)
@@ -95,7 +97,31 @@ def check_port_match(pkt_port, rule_port):
     return False
 
 
-def check_content_match(payload, rule):
+def payload_views(pkt):
+    """Return (raw, body) byte views of a packet's application payload.
+
+    raw  = the full application-layer bytes (request line + headers + body for
+           HTTP, because Scapy's HTTP dissector folds Raw into HTTPRequest)
+    body = the bytes after the header terminator, so a rule that says "offset 0"
+           means "start of the POST body", not "start of the request line"
+    """
+    raw = b""
+    if Raw in pkt:
+        load = pkt[Raw].load
+        raw = load if isinstance(load, bytes) else str(load).encode()
+
+    if HTTP in pkt:
+        try:
+            raw = bytes(pkt[HTTP])
+        except Exception:
+            pass
+        head, sep, body = raw.partition(b"\r\n\r\n")
+        return raw, (body if sep else b"")
+
+    return raw, raw
+
+
+def check_content_match(payload, rule, body=None):
     """Check content match (simplified for lab)."""
     content = rule.get("content")
     if not content:
@@ -106,10 +132,11 @@ def check_content_match(payload, rule):
         hex_bytes = content[1:-1].replace(" ", "")
         try:
             expected = bytes.fromhex(hex_bytes)
-            payload_bytes = payload if isinstance(payload, bytes) else payload.encode()
+            haystack = payload if body is None else body
+            haystack = haystack if isinstance(haystack, bytes) else haystack.encode()
             offset = rule.get("offset", 0)
             depth = rule.get("depth", len(expected))
-            return payload_bytes[offset:offset+depth] == expected
+            return haystack[offset:offset+depth] == expected
         except Exception:
             return False
 
@@ -150,7 +177,10 @@ def check_dns_query(pkt, rule):
 
 
 def check_user_agent(pkt, rule):
-    """Check HTTP User-Agent header."""
+    """Check HTTP User-Agent header — only when the rule asks for it."""
+    if str(rule.get("http_header", "")).lower() != "user-agent":
+        return True
+
     content = rule.get("content", "")
     if not content:
         return True
@@ -214,10 +244,8 @@ def evaluate_rule_on_packet(pkt, rule):
         return False
 
     # Content match
-    payload = b""
-    if Raw in pkt:
-        payload = pkt[Raw].load
-    if not check_content_match(payload, rule):
+    payload, body = payload_views(pkt)
+    if not check_content_match(payload, rule, body):
         return False
 
     # HTTP URI

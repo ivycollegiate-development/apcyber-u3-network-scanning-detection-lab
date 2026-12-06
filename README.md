@@ -1,186 +1,122 @@
 # apcyber-u3-network-scanning-detection-lab — Network Scanning & Detection Lab
 
-AP Cybersecurity Unit 3, Lesson 20. A PCAP analysis and IDS rule-writing lab.
+AP Cybersecurity Unit 3 · TECH DAY lab
 
-**You do not write the analyzer.** The PCAP analyzer is provided in `pcap_analyzer.py`. You examine the provided PCAP files, write Suricata/Snort IDS rules in `ids_rules.yaml`, run the analyzer to test your rules against the traffic, then write your detection logic justification.
+You do not write the analyzer. It is provided in `pcap_analyzer.py`. You examine four captured PCAP files, write detection rules in `ids_rules.yaml`, and run the analyzer to prove your rules fire on the attack traffic and stay quiet on everything else.
 
-## The Scenario
+## The scenario
 
-You are a SOC analyst for **Taiwan Power Company (Taipower) — Nuclear Safety Division**. The Kuosheng Nuclear Power Plant (新北市石門區) experienced a network anomaly on **2026-10-15**. Your team captured 4 PCAP files from strategic network taps:
+You are a SOC analyst for **Taiwan Power Company (Taipower) — Nuclear Safety Division**. The Kuosheng Nuclear Power Plant (新北市石門區) logged a network anomaly on 2026-10-15. Your team pulled four captures from the network taps:
 
-1. **`scan.pcap`** — External reconnaissance against the plant's DMZ
-2. **`exploit.pcap`** — Attempted exploitation of a known vulnerability in the historian server
-3. **`c2.pcap`** — Command & Control traffic from a compromised engineering workstation
-4. **`exfil.pcap`** — Data exfiltration attempt via DNS tunneling
+| File | What it holds |
+|---|---|
+| `scan.pcap` | External reconnaissance against the DMZ |
+| `exploit.pcap` | Attempted exploitation of the historian server's web service |
+| `c2.pcap` | Command-and-control beaconing from a compromised engineering workstation |
+| `exfil.pcap` | Data exfiltration over DNS |
 
-**4 PCAPs, 127 packets total, 5 attack stages.** The analyzer is `pcap_analyzer.py`. Your IDS rules go in `ids_rules.yaml`.
+**130 packets across 4 captures.** Read `INCIDENT_BRIEF.md` first — it is the context you are writing detections for.
 
-## Your Job
+## Getting the files onto your workspace
 
-1. **Fork** this repo to your account.
-2. Open it in VS Code — a Codespace from the repo page, or on the class server at `vscode.ivycollegiate.org` (log in with your school account). `git pull` first, always.
-3. Read the **incident brief** (`INCIDENT_BRIEF.md`) — this is your context.
-4. Examine the PCAPs using the analyzer's summary mode:
-
-   ```bash
-   python3 pcap_analyzer.py --summary
-   ```
-
-5. Write Suricata/Snort rules in `ids_rules.yaml` to detect each attack stage.
-6. Run the analyzer in **test mode** to validate your rules:
+1. On this repo's page, click the green **<> Code** button, choose **HTTPS**, and copy the URL.
+2. In your code-server terminal, clone it into your home folder and go in:
 
    ```bash
-   python3 pcap_analyzer.py --test
+   git clone <the URL you copied>
+   cd apcyber-u3-network-scanning-detection-lab
    ```
 
-   The environment has Python 3.11 with **scapy** and **pyyaml** preinstalled. Do not edit the analyzer script.
-7. The analyzer tests your rules against all 4 PCAPs and writes **`detection_results.csv`** — your graded deliverable.
-8. **Read your own output.** For each rule that didn't fire (missed detection) or fired incorrectly (false positive), fix your rules and re-run.
-9. Commit `detection_results.csv` and your final `ids_rules.yaml`.
-10. Write a **detection logic justification** (`DETECTION_JUSTIFICATION.md`) explaining your rule design.
+3. Confirm Python can see the libraries the analyzer needs:
 
-## The Rule Schema (`ids_rules.yaml`)
+   ```bash
+   python3 -c "import scapy, yaml; print('ok')"
+   ```
+
+   If that errors, install them once: `pip install scapy pyyaml`
+
+You have **no write access** to this repository, so `git push` will fail. That is expected — you are not submitting through Git. Your three files go to Google Classroom.
+
+## Your job
+
+1. Summarise the traffic: `python3 pcap_analyzer.py --summary`
+2. Read `INCIDENT_BRIEF.md` and the rule skeleton in `ids_rules.yaml`.
+3. Write five rules in `ids_rules.yaml` — one per attack stage — using the schema below.
+4. Test them: `python3 pcap_analyzer.py --test`
+
+   The analyzer runs your rules against all four captures and writes `detection_results.csv`.
+5. Read your own output. Every `FAIL` line is either a missed detection (your rule never fired on its own attack traffic) or a false positive (your rule fired on traffic it should ignore). Fix the rule and re-run. Repeat until all 20 cases pass.
+6. Write `DETECTION_JUSTIFICATION.md` — 300–500 words: for each rule, the field you matched on, why that field is the right discriminator, and one rule you would tune differently in production.
+
+## Rule schema
 
 ```yaml
-# Suricata/Snort-compatible rule definitions
-# Each rule maps to a specific attack stage from the PCAPs
 rules:
-  # Stage 1: Reconnaissance — Port Scan (scan.pcap)
-  - sid: 1000001
-    msg: "RECON TCP SYN Scan — Multiple ports from single source"
-    proto: tcp
-    src_ip: "$EXTERNAL_NET"
+  - sid: 1000001                 # keep the SIDs, they match the test cases
+    msg: "..."                   # what the alert says in the console
+    proto: tcp                   # tcp | udp
+    src_ip: "$EXTERNAL_NET"      # a variable, a single IP, or "any"
     src_port: "any"
     dst_ip: "$DMZ_NET"
-    dst_port: "any"
-    flags: "S"  # SYN only
-    threshold: "type both, track by_src, count 20, seconds 10"
+    dst_port: "80,443"           # "any", one port, a list, or a range "1-1024"
+    flags: "S"                   # TCP flag to match (S = SYN)
+    content: "example"           # plain string, or hex as |00 00 00 00|
+    offset: 0                    # hex only: byte offset into the body
+    depth: 4                     # hex only: how many bytes to compare
+    http_uri: true               # match content inside the HTTP request path
+    http_header: "User-Agent"    # match content inside this HTTP header
+    dns_query: true              # match DNS queries whose first label is > 50 chars
+    threshold: "type both, track by_src, count 5, seconds 300"
     classtype: "attempted-recon"
     metadata:
       mitre: "T1595.001"
       stage: "reconnaissance"
       pcap: "scan.pcap"
-
-  # Stage 2: Vulnerability Scan (scan.pcap)
-  - sid: 1000002
-    msg: "RECON Vulnerability Scanner — Nikto/OWASP ZAP User-Agent"
-    proto: tcp
-    src_ip: "$EXTERNAL_NET"
-    src_port: "any"
-    dst_ip: "$DMZ_NET"
-    dst_port: "80,443"
-    content: "Nikto|20|"
-    http_header: "User-Agent"
-    classtype: "attempted-recon"
-    metadata:
-      mitre: "T1590"
-      stage: "reconnaissance"
-      pcap: "scan.pcap"
-
-  # Stage 3: Exploitation — CVE-2024-XXXXX (exploit.pcap)
-  - sid: 1000003
-    msg: "EXPLOIT Historian Server RCE — CVE-2024-XXXXX Payload"
-    proto: tcp
-    src_ip: "$EXTERNAL_NET"
-    src_port: "any"
-    dst_ip: "$HISTORIAN_SERVER"
-    dst_port: 8080
-    content: "|00 00 00 00|"  # Specific exploit bytes
-    offset: 0
-    depth: 4
-    classtype: "attempted-admin"
-    metadata:
-      mitre: "T1190"
-      stage: "exploitation"
-      pcap: "exploit.pcap"
-
-  # Stage 4: C2 Beaconing (c2.pcap)
-  - sid: 1000004
-    msg: "C2 HTTP Beacon — Regular interval, specific URI pattern"
-    proto: tcp
-    src_ip: "$INTERNAL_NET"
-    src_port: "any"
-    dst_ip: "$EXTERNAL_NET"
-    dst_port: "80,443"
-    content: "/api/v1/telemetry"
-    http_uri: true
-    threshold: "type both, track by_src, count 5, seconds 300"
-    classtype: "trojan-activity"
-    metadata:
-      mitre: "T1071.001"
-      stage: "command-and-control"
-      pcap: "c2.pcap"
-
-  # Stage 5: DNS Tunneling Exfiltration (exfil.pcap)
-  - sid: 1000005
-    msg: "EXFIL DNS Tunneling — High entropy subdomains, TXT records"
-    proto: udp
-    src_ip: "$INTERNAL_NET"
-    src_port: "any"
-    dst_ip: "$EXTERNAL_NET"
-    dst_port: 53
-    dns_query: true
-    # Detect: subdomain length > 50, high entropy, TXT record type
-    lua_script: "dns_tunnel_detector.lua"
-    classtype: "data-exfiltration"
-    metadata:
-      mitre: "T1048.003"
-      stage: "exfiltration"
-      pcap: "exfil.pcap"
 ```
 
-## Network Variables (Predefined)
+Network variables (defined in `pcap_analyzer.py`, do not edit):
 
-| Variable | Value | Description |
-|----------|-------|-------------|
-| `$EXTERNAL_NET` | `!10.0.0.0/8` | Everything outside plant network |
+| Variable | Value | What it is |
+|---|---|---|
+| `$EXTERNAL_NET` | `!10.0.0.0/8` | Everything outside the plant network |
 | `$INTERNAL_NET` | `10.10.0.0/16` | Plant OT/IT network |
 | `$DMZ_NET` | `10.10.10.0/24` | DMZ (historian, HMI web) |
 | `$HISTORIAN_SERVER` | `10.10.10.50` | OSIsoft PI Historian |
 | `$ENGINEERING_WS` | `10.10.20.100` | Compromised engineering workstation |
 
-## The 5 Attack Stages (What to Detect)
+Things that save time:
 
-| Stage | PCAP | MITRE | Key Indicators |
-|-------|------|-------|----------------|
-| **1. Reconnaissance** | `scan.pcap` | T1595.001, T1590 | TCP SYN scan (20+ ports in 10s), Nikto User-Agent |
-| **2. Exploitation** | `exploit.pcap` | T1190 | CVE-2024-XXXXX payload to historian port 8080 |
-| **3. C2 Beaconing** | `c2.pcap` | T1071.001 | HTTP beacon every 60s to `/api/v1/telemetry` |
-| **4. Lateral Movement** | `c2.pcap` | T1021.004 | SMB/PSExec from historian to engineering WS |
-| **5. Exfiltration** | `exfil.pcap` | T1048.003 | DNS TXT queries with high-entropy subdomains |
+- `content` in hex (`|00 00 00 00|`) is compared against the **start of the HTTP body** when `offset: 0`.
+- `content` as a plain string is searched across the whole application payload, including the request line and headers.
+- A rule with `threshold` alerts only once that count is reached from a single source IP.
 
-## What You Hand In
+## The five stages you are detecting
 
-1. **`ids_rules.yaml`** — your Suricata/Snort rules (committed).
-2. **`detection_results.csv`** — analyzer output showing each rule vs each PCAP (committed).
-3. **`DETECTION_JUSTIFICATION.md`** — 300-500 words covering:
-   - How you balanced detection vs. false positives for each rule
-   - Why you chose specific content matches vs. behavioral thresholds
-   - One rule you'd tune differently in production and why
+| Rule | Target | Stage | MITRE | What is there to see |
+|---|---|---|---|---|
+| `1000001` | `scan.pcap` | Reconnaissance | T1595.001 | One external host touching many DMZ ports in a few seconds |
+| `1000002` | `scan.pcap` | Reconnaissance | T1590 | The same host switching to an automated web scanner |
+| `1000003` | `exploit.pcap` | Exploitation | T1190 | A POST to the historian's web service carrying a serialized object |
+| `1000004` | `c2.pcap` | Command and control | T1071.001 | The engineering workstation calling the same external URI at a fixed interval |
+| `1000005` | `exfil.pcap` | Exfiltration | T1048.003 | DNS queries with long, high-entropy first labels |
 
-## The Gate (Auto-Grading)
+## How you are scored
 
-The GitHub Action will verify:
+`test_cases` at the bottom of `ids_rules.yaml` is the spec: 5 rules × 4 captures = 20 cases. Each rule must fire on its own capture (`alert`) and stay silent on the other three (`no_alert`). The analyzer prints `Passed: N` and a TP/FP/FN/TN line per rule.
 
-- `ids_rules.yaml` exists and is valid YAML with `rules` section.
-- `detection_results.csv` exists and has 20 rows (5 rules × 4 PCAPs).
-- All 5 rules fire correctly on their target PCAP (true positives ≥ 1 each).
-- No rule fires on unrelated PCAPs (false positives = 0 on non-target PCAPs).
-- `DETECTION_JUSTIFICATION.md` exists and is 300-500 words.
-- Each rule has: `sid`, `msg`, `proto`, `classtype`, `metadata.mitre`, `metadata.stage`, `metadata.pcap`.
+- 20/20 — all five detections work with no false positives.
+- A rule that fires on everything is not a detection, it is noise. False positives cost you exactly what misses cost you.
 
----
+## Turn-in (Google Classroom)
 
-## Files
+Attach exactly three files:
 
-| File | What It Is |
-|------|------------|
-| `scan.pcap` | PCAP: External port scan + vuln scan of DMZ |
-| `exploit.pcap` | PCAP: CVE-2024-XXXXX exploit against historian |
-| `c2.pcap` | PCAP: C2 beaconing + lateral movement (SMB) |
-| `exfil.pcap` | PCAP: DNS tunneling exfiltration |
-| `pcap_analyzer.py` | The analyzer engine. Read it. Do not edit it. |
-| `ids_rules.yaml` | **Your rules.** Edit this. Template provided. |
-| `INCIDENT_BRIEF.md` | The incident context. Read before writing rules. |
-| `detection_results.csv` | **Your output.** Created when you run analyzer in test mode. |
-| `DETECTION_JUSTIFICATION.md` | **Your write-up.** Create this after test passes. |
+1. `ids_rules.yaml` — your final rules
+2. `detection_results.csv` — the analyzer's output from your final run
+3. `DETECTION_JUSTIFICATION.md` — your reasoning
+
+No repository URL. No `git push`.
+
+## If something fails
+
+Paste the exact error text in a private comment on the Classroom assignment instead of guessing at it. If your workspace or the server is unavailable, use `paper-fallback.md` — same five stages, same questions, no terminal.
