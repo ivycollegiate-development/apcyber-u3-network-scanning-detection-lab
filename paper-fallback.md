@@ -2,7 +2,7 @@
 
 AP Cybersecurity Unit 3 · use only if the server or your workspace is unavailable
 
-Same five detection problems as the terminal lab, answered in writing. 20 points: 2 per part (a)–(e), 5 for the short answer (f), 5 for the reasoning (g).
+Same five detection problems as the terminal lab, answered in writing. **20 points on the paper scale:** 2 per part (a)–(e), 5 for the short answer (f), 5 for the reasoning (g). Scores convert at ×5 to the 100-point Classroom item, so a paper student and a terminal student land on the same scale.
 
 ## What the captures contain
 
